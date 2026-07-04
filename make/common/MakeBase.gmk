@@ -309,7 +309,7 @@ else ifeq ($(call isTargetOs, macosx), true)
 	  $(CP) -fRP '$(call DecodeSpace, $<)' '$(call DecodeSpace, $@)'; \
 	fi
 	if [ -n "`$(XATTR) -ls '$(call DecodeSpace, $@)'`" ]; then \
-	  $(XATTR) -cs '$(call DecodeSpace, $@)'; \
+	  $(XATTR) -cs '$(call DecodeSpace, $@)' || true; \
 	fi
   endef
 else
