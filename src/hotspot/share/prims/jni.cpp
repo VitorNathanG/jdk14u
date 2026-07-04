@@ -4042,6 +4042,13 @@ static jint attach_current_thread(JavaVM *vm, void **penv, void *_args, bool dae
   thread->register_thread_stack_with_NMT();
   thread->initialize_thread_current();
 
+  // A JNI-attached thread never runs Thread::call_run(), so its W^X
+  // (write-xor-execute) state is otherwise left uninitialized. Initialize
+  // it here, once Thread::current() is valid and before the thread runs
+  // any generated code (e.g. allocate_threadObj -> call_stub), so that the
+  // per-thread pthread_jit_write_protect state is correctly tracked.
+  MACOS_AARCH64_ONLY(thread->init_wx());
+
   if (!os::create_attached_thread(thread)) {
     thread->smr_delete();
     return JNI_ERR;
