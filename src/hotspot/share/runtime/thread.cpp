@@ -98,6 +98,7 @@
 #include "runtime/threadCritical.hpp"
 #include "runtime/threadSMR.inline.hpp"
 #include "runtime/threadStatisticalInfo.hpp"
+#include "runtime/threadWXSetters.inline.hpp"
 #include "runtime/timer.hpp"
 #include "runtime/timerTrace.hpp"
 #include "runtime/vframe.inline.hpp"
@@ -2617,6 +2618,15 @@ void JavaThread::check_safepoint_and_suspend_for_native_trans(JavaThread *thread
 // Note only the native==>VM/Java barriers can call this function and when
 // thread state is _thread_in_native_trans.
 void JavaThread::check_special_condition_for_native_trans(JavaThread *thread) {
+  // Enable WXWrite: this is called directly from the generated native method
+  // wrapper (compiled and interpreted) while the thread is still in WXExec.
+  // The safepoint/handshake self-processing it drives walks this thread's stack
+  // and updates nmethod metadata in the code cache (e.g.
+  // nmethod::mark_as_seen_on_stack writing _stack_traversal_mark, and
+  // PcDescCache::add_pc_desc), which are writes into MAP_JIT memory and must
+  // run in WXWrite to avoid a SIGBUS on macOS/AArch64.
+  MACOS_AARCH64_ONLY(ThreadWXEnable wx(WXWrite, thread));
+
   check_safepoint_and_suspend_for_native_trans(thread);
 
   if (thread->has_async_exception()) {
