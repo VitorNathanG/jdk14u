@@ -35,8 +35,18 @@
 
 #include OS_HEADER_INLINE(os)
 
+#ifndef __APPLE__
 #include <sys/auxv.h>
 #include <asm/hwcap.h>
+#endif
+
+#ifndef HWCAP_FP
+#define HWCAP_FP    (1<<0)
+#endif
+
+#ifndef HWCAP_ASIMD
+#define HWCAP_ASIMD (1<<1)
+#endif
 
 #ifndef HWCAP_AES
 #define HWCAP_AES   (1<<3)
@@ -161,6 +171,17 @@ void VM_Version::get_processor_features() {
     SoftwarePrefetchHintDistance &= ~7;
   }
 
+#ifdef __APPLE__
+  // macOS/AArch64 has no auxv or /proc/cpuinfo; query features via sysctl.
+  // get_os_cpu_info() sets _features using CPU_* flags, which share the same
+  // bit positions as the Linux HWCAP_* values used below.
+  get_os_cpu_info();
+  unsigned long auxv = _features;
+
+  char buf[512];
+
+  int cpu_lines = 0;
+#else
   unsigned long auxv = getauxval(AT_HWCAP);
 
   char buf[512];
@@ -193,6 +214,7 @@ void VM_Version::get_processor_features() {
     }
     fclose(f);
   }
+#endif // __APPLE__
 
   if (os::supports_map_sync()) {
     // if dcpop is available publish data cache line flush size via
