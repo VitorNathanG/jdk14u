@@ -38,6 +38,8 @@
 #ifndef __APPLE__
 #include <sys/auxv.h>
 #include <asm/hwcap.h>
+#else
+#include <sys/sysctl.h>
 #endif
 
 #ifndef HWCAP_FP
@@ -129,11 +131,27 @@ void VM_Version::get_processor_features() {
   _supports_atomic_getset8 = true;
   _supports_atomic_getadd8 = true;
 
-  // getPsrInfo_stub is generated code; on macOS/AArch64 the calling thread
-  // starts in WXWrite, so switch to WXExec to execute the stub, then back.
-  MACOS_AARCH64_ONLY(os::current_thread_enable_wx(WXExec);)
+#ifdef __APPLE__
+  // On Apple Silicon, reading the CPU ID registers DCZID_EL0/CTR_EL0 with MRS
+  // from EL0 is trapped (SIGILL), so neither the getPsrInfo_stub nor a direct
+  // MRS can be used. Synthesize _psr_info: derive the cache line size from
+  // sysctl and mark DC ZVA as prohibited so it is not used.
+  {
+    int64_t cache_line = 0;
+    size_t len = sizeof(cache_line);
+    if (sysctlbyname("hw.cachelinesize", &cache_line, &len, NULL, 0) != 0 || cache_line <= 0) {
+      cache_line = 128; // Apple Silicon cache line size
+    }
+    // CTR_EL0 line-size fields hold log2(line_size / 4 bytes); icache in bits
+    // [3:0], dcache in bits [19:16] (see icache_line_size()/dcache_line_size()).
+    uint32_t field = 0;
+    while ((4u << field) < (uint32_t)cache_line) field++;
+    _psr_info.ctr_el0   = (field << 16) | field;
+    _psr_info.dczid_el0 = 0x10; // DZP=1: DC ZVA prohibited (is_zva_enabled()==false)
+  }
+#else
   getPsrInfo_stub(&_psr_info);
-  MACOS_AARCH64_ONLY(os::current_thread_enable_wx(WXWrite);)
+#endif
 
   int dcache_line = VM_Version::dcache_line_size();
 
