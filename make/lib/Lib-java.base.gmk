@@ -114,7 +114,7 @@ ifeq ($(call isTargetOs, macosx), true)
             $(call SET_SHARED_LIBRARY_ORIGIN), \
         LIBS := \
             -lobjc \
-            -framework JavaNativeFoundation \
+            -framework Foundation \
             -framework CoreServices \
             -framework Security \
             $(JDKLIB_LIBS), \
