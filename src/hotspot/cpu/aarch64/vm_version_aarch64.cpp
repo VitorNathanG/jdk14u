@@ -40,6 +40,8 @@
 #include <asm/hwcap.h>
 #else
 #include <sys/sysctl.h>
+#include <signal.h>
+#include <setjmp.h>
 #endif
 
 #ifndef HWCAP_FP
@@ -124,6 +126,50 @@ class VM_Version_StubGenerator: public StubCodeGenerator {
 };
 
 
+#ifdef __APPLE__
+// DCZID_EL0 read probe for Apple Silicon.
+//
+// On Apple Silicon, CTR_EL0/MIDR_EL1/ID_AA64ISAR* raise SIGILL when read with
+// MRS from EL0, which is why getPsrInfo_stub (which reads CTR_EL0) cannot be
+// used here. DCZID_EL0, however, IS readable at EL0 and reports DC ZVA
+// availability and block size, so we read it with a plain inline MRS. Using
+// inline asm (rather than a generated stub) means no code buffer is written and
+// no W^X / pthread_jit_write_protect toggle is entered, and the compiler-chosen
+// output register never selects x18 (the reserved Apple platform register).
+//
+// The read is guarded by a temporary SIGILL handler: should a future kernel
+// ever trap this register too, we fall back to a DZP=1 value so that
+// is_zva_enabled() is false and DC ZVA is never emitted on a CPU on which we
+// could not prove it legal. This runs single-threaded during early
+// VM_Version::get_processor_features(), before other threads or the VM's own
+// signal handlers exist, so installing and restoring the handler is race-free.
+static sigjmp_buf _dczid_probe_jmpbuf;
+static void _dczid_probe_sigill(int sig) {
+  siglongjmp(_dczid_probe_jmpbuf, 1);
+}
+static uint32_t apple_read_dczid_el0() {
+  struct sigaction sa, old_sa;
+  sigemptyset(&sa.sa_mask);
+  sa.sa_handler = _dczid_probe_sigill;
+  sa.sa_flags = 0;
+  // Conservative fallback: DZP=1 => is_zva_enabled() == false (feature stays
+  // off) if the read ever traps. On all shipping Apple Silicon it does not.
+  uint32_t dczid = 0x10;
+  if (sigaction(SIGILL, &sa, &old_sa) == 0) {
+    if (sigsetjmp(_dczid_probe_jmpbuf, 1) == 0) {
+      uint64_t v;
+      // MRS Xt, DCZID_EL0 (op0=3 op1=3 CRn=0 CRm=0 op2=7 => s3_3_c0_c0_7),
+      // matching MacroAssembler::get_dczid_el0().
+      __asm__ volatile("mrs %0, s3_3_c0_c0_7" : "=r"(v));
+      dczid = (uint32_t)v;
+    }
+    sigaction(SIGILL, &old_sa, NULL);
+  }
+  return dczid;
+}
+#endif // __APPLE__
+
+
 void VM_Version::get_processor_features() {
   _supports_cx8 = true;
   _supports_atomic_getset4 = true;
@@ -132,10 +178,12 @@ void VM_Version::get_processor_features() {
   _supports_atomic_getadd8 = true;
 
 #ifdef __APPLE__
-  // On Apple Silicon, reading the CPU ID registers DCZID_EL0/CTR_EL0 with MRS
-  // from EL0 is trapped (SIGILL), so neither the getPsrInfo_stub nor a direct
-  // MRS can be used. Synthesize _psr_info: derive the cache line size from
-  // sysctl and mark DC ZVA as prohibited so it is not used.
+  // On Apple Silicon, CTR_EL0 (and MIDR/ISAR) raise SIGILL when read with MRS
+  // from EL0, so the getPsrInfo_stub (which reads CTR_EL0) cannot be used.
+  // Synthesize _psr_info instead:
+  //   - CTR_EL0 cache-line fields are derived from sysctl (hw.cachelinesize);
+  //   - DCZID_EL0 IS readable at EL0 on Apple Silicon, so read it directly
+  //     (signal-guarded) to obtain the true DC ZVA availability/block size.
   {
     int64_t cache_line = 0;
     size_t len = sizeof(cache_line);
@@ -147,7 +195,12 @@ void VM_Version::get_processor_features() {
     uint32_t field = 0;
     while ((4u << field) < (uint32_t)cache_line) field++;
     _psr_info.ctr_el0   = (field << 16) | field;
-    _psr_info.dczid_el0 = 0x10; // DZP=1: DC ZVA prohibited (is_zva_enabled()==false)
+    // DCZID_EL0 (s3_3_c0_c0_7) IS readable at EL0 on Apple Silicon (unlike
+    // CTR_EL0), reporting DZP=0 and a 64-byte DC ZVA block, so read the true
+    // value directly. On a (never-observed) trap apple_read_dczid_el0() returns
+    // DZP=1, which conservatively disables DC ZVA because we then have no proof
+    // it is legal.
+    _psr_info.dczid_el0 = apple_read_dczid_el0();
   }
 #else
   getPsrInfo_stub(&_psr_info);
@@ -454,8 +507,17 @@ void VM_Version::get_processor_features() {
     if (FLAG_IS_DEFAULT(BlockZeroingLowLimit)) {
       FLAG_SET_DEFAULT(BlockZeroingLowLimit, 4 * VM_Version::zva_length());
     }
-  } else if (UseBlockZeroing) {
-    warning("DC ZVA is not available on this CPU");
+  } else {
+    // DC ZVA is not available (or could not be proven available) on this CPU,
+    // so disable block zeroing. Mirror the other optional-capability handling
+    // above (e.g. UseLSE): only warn when the user explicitly requested
+    // +UseBlockZeroing; when the flag is at its (true) default, disable it
+    // silently. UseBlockZeroing is the only aarch64 capability flag defaulting
+    // to true, which is why the previous "else if (UseBlockZeroing)" emitted a
+    // warning on every default launch.
+    if (!FLAG_IS_DEFAULT(UseBlockZeroing)) {
+      warning("DC ZVA is not available on this CPU");
+    }
     FLAG_SET_DEFAULT(UseBlockZeroing, false);
   }
 
