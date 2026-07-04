@@ -129,7 +129,11 @@ void VM_Version::get_processor_features() {
   _supports_atomic_getset8 = true;
   _supports_atomic_getadd8 = true;
 
+  // getPsrInfo_stub is generated code; on macOS/AArch64 the calling thread
+  // starts in WXWrite, so switch to WXExec to execute the stub, then back.
+  MACOS_AARCH64_ONLY(os::current_thread_enable_wx(WXExec);)
   getPsrInfo_stub(&_psr_info);
+  MACOS_AARCH64_ONLY(os::current_thread_enable_wx(WXWrite);)
 
   int dcache_line = VM_Version::dcache_line_size();
 
