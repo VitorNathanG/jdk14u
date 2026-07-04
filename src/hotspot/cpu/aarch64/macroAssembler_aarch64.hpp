@@ -458,6 +458,8 @@ public:
   // runtime call except rscratch1 and rscratch2.  (They are always
   // scratch, so we don't have to protect them.)  Only save the lower
   // 64 bits of each vector register.
+  static RegSet call_clobbered_registers();
+
   void push_call_clobbered_registers();
   void pop_call_clobbered_registers();
 
