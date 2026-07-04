@@ -1913,6 +1913,10 @@ bool SharedRuntime::should_fixup_call_destination(address destination, address e
 // interpreted. If the caller is compiled we attempt to patch the caller
 // so he no longer calls into the interpreter.
 JRT_LEAF(void, SharedRuntime::fixup_callers_callsite(Method* method, address caller_pc))
+  // This is a JRT_LEAF (no WXWrite from the entry macro) but it patches the
+  // caller's call site (NativeCall::set_destination_mt_safe), which writes the
+  // code cache, so take WXWrite explicitly on macOS/AArch64.
+  MACOS_AARCH64_ONLY(ThreadWXEnable __wx(WXWrite, JavaThread::current()));
   Method* moop(method);
 
   address entry_point = moop->from_compiled_entry_no_trampoline();
