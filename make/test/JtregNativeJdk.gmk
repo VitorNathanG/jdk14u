@@ -77,9 +77,10 @@ else
 endif
 
 ifeq ($(call isTargetOs, macosx), true)
-  BUILD_JDK_JTREG_LIBRARIES_CFLAGS_libTestMainKeyWindow := -ObjC
-  BUILD_JDK_JTREG_LIBRARIES_LIBS_libTestMainKeyWindow := -framework JavaVM \
-      -framework Cocoa -framework JavaNativeFoundation
+  # libTestMainKeyWindow depends on the JavaVM and JavaNativeFoundation
+  # frameworks, both removed from recent macOS SDKs; it is not part of tier1,
+  # so exclude it rather than drag in the vendored JNF for a single AWT test.
+  BUILD_JDK_JTREG_EXCLUDE += libTestMainKeyWindow.c
   BUILD_JDK_JTREG_EXECUTABLES_LIBS_exeJniInvocationTest := -ljli
 else
   BUILD_JDK_JTREG_EXCLUDE += libTestMainKeyWindow.c

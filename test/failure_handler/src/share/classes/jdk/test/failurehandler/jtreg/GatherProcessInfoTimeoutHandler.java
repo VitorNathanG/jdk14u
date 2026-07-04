@@ -102,9 +102,12 @@ public class GatherProcessInfoTimeoutHandler extends TimeoutHandler {
         }
     }
 
-    @Override
+    // Note: newer jtreg (6.0+) removed TimeoutHandler.getProcessId and passes
+    // the pid directly to runActions(Process, long), so this method is no
+    // longer an override and is effectively unused. Kept (compiling against
+    // Process.pid(), JDK 9+) to preserve the legacy Windows fallback shape.
     protected long getProcessId(Process process) {
-        long result = super.getProcessId(process);
+        long result = process.pid();
         if (result == 0L) {
             /* jtreg didn't find pid, most probably we are on JDK < 9
                there is no Process::getPid */
