@@ -469,24 +469,20 @@ public:
     mov_immediate64(dst, (u_int64_t)addr);
   }
 
-  inline void mov(Register dst, u_int64_t imm64)
-  {
-    mov_immediate64(dst, imm64);
-  }
+  // Explicit overloads for every integer width. macOS defines u_int64_t as
+  // 'unsigned long long' (distinct from 'unsigned long'), so a single
+  // u_int64_t overload leaves unsigned long / size_t arguments ambiguous
+  // under clang. Cover all integer types so each call resolves exactly.
+  inline void mov(Register dst, int imm64)                { mov_immediate64(dst, (u_int64_t)imm64); }
+  inline void mov(Register dst, long imm64)               { mov_immediate64(dst, (u_int64_t)imm64); }
+  inline void mov(Register dst, long long imm64)          { mov_immediate64(dst, (u_int64_t)imm64); }
+  inline void mov(Register dst, unsigned int imm64)       { mov_immediate64(dst, (u_int64_t)imm64); }
+  inline void mov(Register dst, unsigned long imm64)      { mov_immediate64(dst, (u_int64_t)imm64); }
+  inline void mov(Register dst, unsigned long long imm64) { mov_immediate64(dst, (u_int64_t)imm64); }
 
   inline void movw(Register dst, u_int32_t imm32)
   {
     mov_immediate32(dst, imm32);
-  }
-
-  inline void mov(Register dst, long l)
-  {
-    mov(dst, (u_int64_t)l);
-  }
-
-  inline void mov(Register dst, int i)
-  {
-    mov(dst, (long)i);
   }
 
   void mov(Register dst, RegisterOrConstant src) {
