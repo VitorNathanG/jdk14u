@@ -29,6 +29,7 @@
 #include "memory/allocation.hpp"
 #include "runtime/frame.hpp"
 #include "runtime/mutexLocker.hpp"
+#include "runtime/os.hpp"
 #include "runtime/stubCodeGenerator.hpp"
 #include "utilities/macros.hpp"
 
@@ -483,11 +484,19 @@ class StubRoutines: AllStatic {
 // to be valid. If the load causes a fault, the error value is returned.
 inline int SafeFetch32(int* adr, int errValue) {
   assert(StubRoutines::SafeFetch32_stub(), "stub not yet generated");
-  return StubRoutines::SafeFetch32_stub()(adr, errValue);
+  // The SafeFetch stub is generated code. On macOS/AArch64 it is called from
+  // VM C++ code (WXWrite), so switch to WXExec to execute it and back after.
+  MACOS_AARCH64_ONLY(os::current_thread_enable_wx(WXExec));
+  int result = StubRoutines::SafeFetch32_stub()(adr, errValue);
+  MACOS_AARCH64_ONLY(os::current_thread_enable_wx(WXWrite));
+  return result;
 }
 inline intptr_t SafeFetchN(intptr_t* adr, intptr_t errValue) {
   assert(StubRoutines::SafeFetchN_stub(), "stub not yet generated");
-  return StubRoutines::SafeFetchN_stub()(adr, errValue);
+  MACOS_AARCH64_ONLY(os::current_thread_enable_wx(WXExec));
+  intptr_t result = StubRoutines::SafeFetchN_stub()(adr, errValue);
+  MACOS_AARCH64_ONLY(os::current_thread_enable_wx(WXWrite));
+  return result;
 }
 
 
