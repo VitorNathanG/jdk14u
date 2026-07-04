@@ -36,9 +36,19 @@ else ifeq ($(call isTargetOs, solaris), true)
   SA_LDFLAGS := -mt
 
 else ifeq ($(call isTargetOs, macosx), true)
-  SA_CFLAGS := -Damd64 -D_GNU_SOURCE -mno-omit-leaf-frame-pointer \
+  ifeq ($(call isTargetCpu, aarch64), true)
+    SA_CPU_CFLAGS := -Daarch64
+  else
+    SA_CPU_CFLAGS := -Damd64
+  endif
+  SA_CFLAGS := $(SA_CPU_CFLAGS) -D_GNU_SOURCE -mno-omit-leaf-frame-pointer \
       -mstack-alignment=16 -fPIC
   LIBSA_EXTRA_SRC := $(SUPPORT_OUTPUTDIR)/gensrc/jdk.hotspot.agent
+  # Compile the vendored JavaNativeFoundation sources (from java.desktop)
+  # directly into libsaproc, since the JavaNativeFoundation.framework was
+  # removed from recent macOS SDKs.
+  LIBSA_EXTRA_SRC += java.desktop:libosxapp/JavaNativeFoundation
+  LIBSA_EXTRA_HEADER_DIRS := java.desktop:libosxapp
 else ifeq ($(call isTargetOs, windows), true)
   SA_CFLAGS := -D_WINDOWS -D_DEBUG -D_CONSOLE -D_MBCS -EHsc
   ifeq ($(call isTargetCpu, x86_64), true)
@@ -71,10 +81,11 @@ $(eval $(call SetupJdkLibrary, BUILD_LIBSA, \
     CFLAGS := $(CFLAGS_JDKLIB) $(SA_CFLAGS), \
     CXXFLAGS := $(CXXFLAGS_JDKLIB) $(SA_CFLAGS) $(SA_CXXFLAGS), \
     EXTRA_SRC := $(LIBSA_EXTRA_SRC), \
+    EXTRA_HEADER_DIRS := $(LIBSA_EXTRA_HEADER_DIRS), \
     LDFLAGS := $(LDFLAGS_JDKLIB) $(SA_LDFLAGS), \
     LIBS_linux := $(LIBDL), \
     LIBS_solaris := -ldl -ldemangle -lthread -lproc, \
-    LIBS_macosx := -framework Foundation -framework JavaNativeFoundation \
+    LIBS_macosx := -framework Foundation \
         -framework JavaRuntimeSupport -framework Security -framework CoreFoundation, \
     LIBS_windows := dbgeng.lib, \
 ))
