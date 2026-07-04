@@ -291,6 +291,12 @@ JVM_handle_bsd_signal(int sig,
     }
   }
 
+  // Enable WXWrite: this function is called by the signal handler at an
+  // arbitrary point of execution. Take WXWrite for the whole handler and
+  // restore the thread's previous W^X state on return, so a thread that was
+  // executing generated code (WXExec) resumes in the correct state.
+  MACOS_AARCH64_ONLY(ThreadWXEnable wx(WXWrite, thread);)
+
   // Handle SafeFetch faults:
   if ((sig == SIGSEGV || sig == SIGBUS) && uc != NULL) {
     address const pc = (address) os::Bsd::ucontext_get_pc(uc);
