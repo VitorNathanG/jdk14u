@@ -63,6 +63,9 @@ InterpreterRuntime::SignatureHandlerGenerator::SignatureHandlerGenerator(
   _num_int_args = (method->is_static() ? 1 : 0);
   _num_fp_args = 0;
   _stack_offset = 0;
+#ifdef __APPLE__
+  _apple_stack_arg_bytes = sizeof(jint);
+#endif
 }
 
 void InterpreterRuntime::SignatureHandlerGenerator::pass_int() {
@@ -99,9 +102,18 @@ void InterpreterRuntime::SignatureHandlerGenerator::pass_int() {
     break;
   default:
 #ifdef __APPLE__
-    // Apple packs a jint stack arg into 4 bytes rather than an 8-byte slot.
-    __ ldrw(r0, src);
-    __ strw(r0, Address(to(), apple_stack_offset(_stack_offset, sizeof(jint))));
+    // Apple packs a subword stack arg into its natural size (bool/byte=1,
+    // char/short=2, int=4) rather than an 8-byte slot, and stores exactly that
+    // many bytes so it does not clobber the next tightly-packed argument.
+    {
+      int off = apple_stack_offset(_stack_offset, _apple_stack_arg_bytes);
+      __ ldrw(r0, src);
+      switch (_apple_stack_arg_bytes) {
+      case 1:  __ strb(r0, Address(to(), off)); break;
+      case 2:  __ strh(r0, Address(to(), off)); break;
+      default: __ strw(r0, Address(to(), off)); break;
+      }
+    }
 #else
     __ ldr(r0, src);
     __ str(r0, Address(to(), _stack_offset));
@@ -110,6 +122,10 @@ void InterpreterRuntime::SignatureHandlerGenerator::pass_int() {
     _num_int_args++;
     break;
   }
+#ifdef __APPLE__
+  // Reset for the next argument; an un-overridden do_int() expects jint width.
+  _apple_stack_arg_bytes = sizeof(jint);
+#endif
 }
 
 void InterpreterRuntime::SignatureHandlerGenerator::pass_long() {
@@ -327,6 +343,11 @@ class SlowSignatureHandler
   intptr_t* _fp_identifiers;
   unsigned int _num_int_args;
   unsigned int _num_fp_args;
+#ifdef __APPLE__
+  // Natural size (bytes) of the current int-class stack arg for Apple's packed
+  // C ABI (bool/byte=1, char/short=2, int=4); set by the do_* overrides.
+  unsigned _apple_stack_arg_bytes;
+#endif
 
   // Store a value onto the outgoing native stack argument area.
   // On macOS/AArch64 subword stack args are packed by their natural size
@@ -353,9 +374,22 @@ class SlowSignatureHandler
       *_int_args++ = from_obj;
       _num_int_args++;
     } else {
+#ifdef __APPLE__
+      // Pack the subword stack arg at its natural size so it does not clobber
+      // the next tightly-packed argument (matches Apple's C ABI).
+      switch (_apple_stack_arg_bytes) {
+      case 1:  pass_stack<jbyte>((jbyte)from_obj);   break;
+      case 2:  pass_stack<jshort>((jshort)from_obj); break;
+      default: pass_stack<jint>(from_obj);           break;
+      }
+#else
       pass_stack<jint>(from_obj);
+#endif
       _num_int_args++;
     }
+#ifdef __APPLE__
+    _apple_stack_arg_bytes = sizeof(jint); // reset; un-overridden do_int wants jint
+#endif
   }
 
   virtual void pass_long()
@@ -428,7 +462,20 @@ class SlowSignatureHandler
     *(int*) _fp_identifiers = 0;
     _num_int_args = (method->is_static() ? 1 : 0);
     _num_fp_args = 0;
+#ifdef __APPLE__
+    _apple_stack_arg_bytes = sizeof(jint);
+#endif
   }
+
+#ifdef __APPLE__
+  // See the matching overrides in SignatureHandlerGenerator: record the natural
+  // size of subword int-class args so pass_int() packs them per Apple's C ABI.
+  // Mirrors the (private) base NativeSignatureIterator::do_bool { pass_int(); ++; ++; }.
+  void do_bool()  { _apple_stack_arg_bytes = 1; pass_int(); _jni_offset++; _offset++; }
+  void do_byte()  { _apple_stack_arg_bytes = 1; pass_int(); _jni_offset++; _offset++; }
+  void do_char()  { _apple_stack_arg_bytes = 2; pass_int(); _jni_offset++; _offset++; }
+  void do_short() { _apple_stack_arg_bytes = 2; pass_int(); _jni_offset++; _offset++; }
+#endif
 
 };
 
