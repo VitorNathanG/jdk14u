@@ -43,7 +43,15 @@
 extern "C" {
 #endif /* __cplusplus */
 
-#if defined(TARGET_OS_MAC)
+/*
+ * The pack(2) below is only correct for the legacy 32-bit Mac (CFM/68k/PPC)
+ * ABI. On modern 64-bit macOS (LP64, Intel/arm64) the system GSS.framework
+ * lays these structs out with natural alignment; packing to 2 bytes here makes
+ * this header's gss_OID_desc 12 bytes instead of 16, so libj2gss reads the
+ * framework's OID structures at the wrong field offsets/stride and crashes
+ * (SIGSEGV marshalling the mechanism OID set). Only pack for non-LP64 builds.
+ */
+#if defined(TARGET_OS_MAC) && !defined(__LP64__)
 #    pragma pack(push,2)
 #endif
 
@@ -695,7 +703,7 @@ GSS_DLLIMP OM_uint32 gss_canonicalize_name(
         gss_name_t *            /* output_name */
 );
 
-#if defined(TARGET_OS_MAC)
+#if defined(TARGET_OS_MAC) && !defined(__LP64__)
 #    pragma pack(pop)
 #endif
 
