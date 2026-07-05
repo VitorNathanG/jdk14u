@@ -128,9 +128,15 @@ u_int64_t replicate(u_int64_t bits, int nbits, int count)
   u_int64_t result = 0;
   // nbits may be 64 in which case we want mask to be -1
   u_int64_t mask = ones(nbits);
+  bits &= mask;
   for (int i = 0; i < count ; i++) {
-    result <<= nbits;
-    result |= (bits & mask);
+    // Shifting a 64-bit value left by 64 (the nbits == 64 case, where count is
+    // always 1) is undefined behaviour in C++. -Os happened to yield the
+    // intended value but -O3's range analysis poisons it, corrupting the whole
+    // logical-immediate table. The mathematically-correct 64-bit result of a
+    // shift by >= 64 is simply 0, so compute it explicitly.
+    result = (nbits >= 64) ? 0 : (result << nbits);
+    result |= bits;
   }
   return result;
 }
@@ -204,7 +210,7 @@ int expandLogicalImmediate(u_int32_t immN, u_int32_t immr,
     u_int64_t and_bits_sub = replicate(and_bit, 1, nbits);
     u_int64_t or_bits_sub = replicate(or_bit, 1, nbits);
     u_int64_t and_bits_top = (and_bits_sub << nbits) | ones(nbits);
-    u_int64_t or_bits_top = (0 << nbits) | or_bits_sub;
+    u_int64_t or_bits_top = ((u_int64_t)0 << nbits) | or_bits_sub;
 
     tmask = ((tmask
               & (replicate(and_bits_top, 2 * nbits, 32 / nbits)))
