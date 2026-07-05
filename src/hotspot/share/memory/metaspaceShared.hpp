@@ -316,6 +316,18 @@ class MetaspaceShared : AllStatic {
   static char* misc_code_space_alloc(size_t num_bytes);
   static char* read_only_space_alloc(size_t num_bytes);
 
+  // macOS/AArch64: the archived executable 'mc' region cannot be mapped
+  // PROT_EXEC from the archive file under the hardened W^X runtime (EPERM).
+  // When true, the mc region is mapped non-executable and its (always
+  // regenerated) i2i/adapter trampolines are (re)generated into the CodeCache
+  // (anonymous MAP_JIT memory) instead.
+  static bool    use_code_cache_trampolines() NOT_CDS_RETURN_(false);
+  // Carve 'bytes' of executable CodeCache memory for a CDS trampoline. Only
+  // valid when use_code_cache_trampolines() is true. Callers are serialized:
+  // the i2i buffer is allocated once during single-threaded VM init; c2i slots
+  // are allocated under AdapterHandlerLibrary_lock in get_adapter().
+  static address alloc_runtime_trampoline(size_t bytes) NOT_CDS_RETURN_(NULL);
+
   template <typename T>
   static Array<T>* new_ro_array(int length) {
 #if INCLUDE_CDS

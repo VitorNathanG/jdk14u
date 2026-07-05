@@ -194,6 +194,16 @@ static ps_prochandle_ops core_ops = {
 void print_thread(sa_thread_info *threadinfo) {
   print_debug("thread added: %d\n", threadinfo->lwp_id);
   print_debug("registers:\n");
+#if defined(__aarch64__)
+  int i;
+  for (i = 0; i < 29; i++) {
+    print_debug("  r_x%d:  0x%" PRIx64 "\n", i, threadinfo->regs.x[i]);
+  }
+  print_debug("  r_fp:  0x%" PRIx64 "\n", threadinfo->regs.fp);
+  print_debug("  r_lr:  0x%" PRIx64 "\n", threadinfo->regs.lr);
+  print_debug("  r_sp:  0x%" PRIx64 "\n", threadinfo->regs.sp);
+  print_debug("  r_pc:  0x%" PRIx64 "\n", threadinfo->regs.pc);
+#else
   print_debug("  r_r15: 0x%" PRIx64 "\n", threadinfo->regs.r_r15);
   print_debug("  r_r14: 0x%" PRIx64 "\n", threadinfo->regs.r_r14);
   print_debug("  r_r13: 0x%" PRIx64 "\n", threadinfo->regs.r_r13);
@@ -215,6 +225,7 @@ void print_thread(sa_thread_info *threadinfo) {
   print_debug("  r_cs:  0x%" PRIx64 "\n", threadinfo->regs.r_cs);
   print_debug("  r_rsp: 0x%" PRIx64 "\n", threadinfo->regs.r_rsp);
   print_debug("  r_rflags: 0x%" PRIx64 "\n", threadinfo->regs.r_rflags);
+#endif // __aarch64__
 }
 
 // read all segments64 commands from core file
@@ -266,6 +277,42 @@ static bool read_core_segments(struct ps_prochandle* ph) {
           goto err;
         }
         size += sizeof(thread_fc);
+#if defined(__aarch64__)
+        if (fc.flavor == ARM_THREAD_STATE64) {
+          arm_thread_state64_t thrstate;
+          if (read(fd, (void *)&thrstate, sizeof(arm_thread_state64_t)) != sizeof(arm_thread_state64_t)) {
+            printf("Reading flavor, count failed.\n");
+            goto err;
+          }
+          size += sizeof(arm_thread_state64_t);
+          // create thread info list, update lwp_id later
+          sa_thread_info* newthr = add_thread_info(ph, (pthread_t) -1, (lwpid_t) num_threads++);
+          if (newthr == NULL) {
+            printf("create thread_info failed\n");
+            goto err;
+          }
+          // On this SDK the arm_thread_state64_t fields are non-opaque, so the
+          // registers are copied directly. PAC stripping of pc/lr is ignored.
+          int reg_index;
+          for (reg_index = 0; reg_index < 29; reg_index++) {
+            newthr->regs.x[reg_index] = thrstate.__x[reg_index];
+          }
+          newthr->regs.fp = thrstate.__fp;
+          newthr->regs.lr = thrstate.__lr;
+          newthr->regs.sp = thrstate.__sp;
+          newthr->regs.pc = thrstate.__pc;
+          print_thread(newthr);
+        } else {
+          // Skip any other thread-state flavor (e.g. ARM_EXCEPTION_STATE64,
+          // ARM_NEON_STATE64). 'count' is the number of uint32_t words.
+          off_t skip = (off_t) fc.count * sizeof(uint32_t);
+          if (lseek(fd, skip, SEEK_CUR) == (off_t)-1) {
+            printf("Skipping thread state flavor 0x%x failed.\n", fc.flavor);
+            goto err;
+          }
+          size += skip;
+        }
+#else // amd64
         if (fc.flavor == x86_THREAD_STATE) {
           x86_thread_state_t thrstate;
           if (read(fd, (void *)&thrstate, sizeof(x86_thread_state_t)) != sizeof(x86_thread_state_t)) {
@@ -325,6 +372,7 @@ static bool read_core_segments(struct ps_prochandle* ph) {
           }
           size += sizeof(x86_exception_state_t);
         }
+#endif // __aarch64__
       }
     }
   }

@@ -45,6 +45,7 @@
 #include "runtime/reflection.hpp"
 #include "runtime/sharedRuntime.hpp"
 #include "runtime/thread.hpp"
+#include "runtime/threadWXSetters.inline.hpp"
 #include "runtime/threadSMR.hpp"
 #include "runtime/vm_version.hpp"
 #include "services/threadService.hpp"
@@ -401,6 +402,9 @@ UNSAFE_ENTRY(void, Unsafe_CopyMemory0(JNIEnv *env, jobject unsafe, jobject srcOb
   void* dst = index_oop_from_field_offset_long(dstp, dstOffset);
   {
     GuardUnsafeAccess guard(thread);
+    // The unsafe arraycopy stub is generated code; run it in WXExec on
+    // macOS/AArch64 (this JVM_ENTRY runs in WXWrite).
+    MACOS_AARCH64_ONLY(ThreadWXEnable wx(WXExec, thread));
     if (StubRoutines::unsafe_arraycopy() != NULL) {
       StubRoutines::UnsafeArrayCopy_stub()(src, dst, sz);
     } else {

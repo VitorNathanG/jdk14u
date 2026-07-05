@@ -1355,7 +1355,7 @@ bool FileMapInfo::remap_shared_readonly_as_readwrite() {
 }
 
 // Memory map a region in the address space.
-static const char* shared_region_name[] = { "MiscData", "ReadWrite", "ReadOnly", "MiscCode", "Bitmap",
+static const char* shared_region_name[] = { "MiscCode", "ReadWrite", "ReadOnly", "MiscData", "Bitmap",
                                             "String1", "String2", "OpenArchive1", "OpenArchive2" };
 
 MapArchiveResult FileMapInfo::map_regions(int regions[], int num_regions, char* mapped_base_address, ReservedSpace rs) {
@@ -1449,9 +1449,19 @@ MapArchiveResult FileMapInfo::map_region(int i, intx addr_delta, char* mapped_ba
       return MAP_ARCHIVE_OTHER_FAILURE; // oom or I/O error.
     }
   } else {
+    bool allow_exec = si->allow_exec();
+    if (allow_exec && MetaspaceShared::use_code_cache_trampolines()) {
+      // macOS/AArch64: the hardened runtime rejects a file-backed PROT_EXEC
+      // mapping with EPERM. The executable region's trampolines are
+      // (re)generated into the CodeCache at runtime, so mapping it read/write
+      // is sufficient; it must be writable so the regenerated entry pointers
+      // can be patched (and for RedefineClasses-style remap).
+      allow_exec = false;
+      si->set_read_only(false);
+    }
     char* base = os::map_memory(_fd, _full_path, si->file_offset(),
                                 requested_addr, size, si->read_only(),
-                                si->allow_exec());
+                                allow_exec);
     if (base != requested_addr) {
       log_info(cds)("Unable to map %s shared space at " INTPTR_FORMAT,
                     shared_region_name[i], p2i(requested_addr));

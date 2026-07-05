@@ -43,12 +43,29 @@ Register InterpreterRuntime::SignatureHandlerGenerator::from() { return rlocals;
 Register InterpreterRuntime::SignatureHandlerGenerator::to()   { return sp; }
 Register InterpreterRuntime::SignatureHandlerGenerator::temp() { return rscratch1; }
 
+#ifdef __APPLE__
+// macOS/AArch64 packs subword stack arguments by their natural size (a jint
+// occupies 4 bytes, not a full 8-byte slot) and aligns each to its natural
+// boundary. Return the packed offset for the next stack arg of size elem_size
+// and advance _stack_offset accordingly. (Standard AArch64/ELF instead gives
+// every stack argument a full wordSize slot; that path is left unchanged.)
+static int apple_stack_offset(int& stack_offset, unsigned elem_size) {
+  stack_offset = align_up(stack_offset, elem_size);
+  int ret = stack_offset;
+  stack_offset += elem_size;
+  return ret;
+}
+#endif
+
 InterpreterRuntime::SignatureHandlerGenerator::SignatureHandlerGenerator(
       const methodHandle& method, CodeBuffer* buffer) : NativeSignatureIterator(method) {
   _masm = new MacroAssembler(buffer);
   _num_int_args = (method->is_static() ? 1 : 0);
   _num_fp_args = 0;
   _stack_offset = 0;
+#ifdef __APPLE__
+  _apple_stack_arg_bytes = sizeof(jint);
+#endif
 }
 
 void InterpreterRuntime::SignatureHandlerGenerator::pass_int() {
@@ -84,12 +101,31 @@ void InterpreterRuntime::SignatureHandlerGenerator::pass_int() {
     _num_int_args++;
     break;
   default:
+#ifdef __APPLE__
+    // Apple packs a subword stack arg into its natural size (bool/byte=1,
+    // char/short=2, int=4) rather than an 8-byte slot, and stores exactly that
+    // many bytes so it does not clobber the next tightly-packed argument.
+    {
+      int off = apple_stack_offset(_stack_offset, _apple_stack_arg_bytes);
+      __ ldrw(r0, src);
+      switch (_apple_stack_arg_bytes) {
+      case 1:  __ strb(r0, Address(to(), off)); break;
+      case 2:  __ strh(r0, Address(to(), off)); break;
+      default: __ strw(r0, Address(to(), off)); break;
+      }
+    }
+#else
     __ ldr(r0, src);
     __ str(r0, Address(to(), _stack_offset));
     _stack_offset += wordSize;
+#endif
     _num_int_args++;
     break;
   }
+#ifdef __APPLE__
+  // Reset for the next argument; an un-overridden do_int() expects jint width.
+  _apple_stack_arg_bytes = sizeof(jint);
+#endif
 }
 
 void InterpreterRuntime::SignatureHandlerGenerator::pass_long() {
@@ -125,9 +161,16 @@ void InterpreterRuntime::SignatureHandlerGenerator::pass_long() {
     _num_int_args++;
     break;
   default:
+#ifdef __APPLE__
+    // A long keeps its 8-byte size but must be 8-byte aligned after any
+    // preceding packed subword stack args.
+    __ ldr(r0, src);
+    __ str(r0, Address(to(), apple_stack_offset(_stack_offset, sizeof(jlong))));
+#else
     __ ldr(r0, src);
     __ str(r0, Address(to(), _stack_offset));
     _stack_offset += wordSize;
+#endif
     _num_int_args++;
     break;
   }
@@ -139,9 +182,15 @@ void InterpreterRuntime::SignatureHandlerGenerator::pass_float() {
   if (_num_fp_args < Argument::n_float_register_parameters_c) {
     __ ldrs(as_FloatRegister(_num_fp_args++), src);
   } else {
+#ifdef __APPLE__
+    // Apple packs a float stack arg into 4 bytes rather than an 8-byte slot.
+    __ ldrw(r0, src);
+    __ strw(r0, Address(to(), apple_stack_offset(_stack_offset, sizeof(jfloat))));
+#else
     __ ldrw(r0, src);
     __ strw(r0, Address(to(), _stack_offset));
     _stack_offset += wordSize;
+#endif
     _num_fp_args++;
   }
 }
@@ -152,9 +201,16 @@ void InterpreterRuntime::SignatureHandlerGenerator::pass_double() {
   if (_num_fp_args < Argument::n_float_register_parameters_c) {
     __ ldrd(as_FloatRegister(_num_fp_args++), src);
   } else {
+#ifdef __APPLE__
+    // A double keeps its 8-byte size but must be 8-byte aligned after any
+    // preceding packed subword stack args.
+    __ ldr(r0, src);
+    __ str(r0, Address(to(), apple_stack_offset(_stack_offset, sizeof(jdouble))));
+#else
     __ ldr(r0, src);
     __ str(r0, Address(to(), _stack_offset));
     _stack_offset += wordSize;
+#endif
     _num_fp_args++;
   }
 }
@@ -247,8 +303,13 @@ void InterpreterRuntime::SignatureHandlerGenerator::pass_object() {
       __ cbnz(temp(), L);
       __ mov(r0, zr);
       __ bind(L);
+#ifdef __APPLE__
+      // An object handle is pointer-sized (8 bytes), 8-byte aligned.
+      __ str(r0, Address(to(), apple_stack_offset(_stack_offset, sizeof(jobject))));
+#else
       __ str(r0, Address(to(), _stack_offset));
       _stack_offset += wordSize;
+#endif
       _num_int_args++;
       break;
    }
@@ -276,12 +337,33 @@ class SlowSignatureHandler
   : public NativeSignatureIterator {
  private:
   address   _from;
-  intptr_t* _to;
+  char*     _to;
   intptr_t* _int_args;
   intptr_t* _fp_args;
   intptr_t* _fp_identifiers;
   unsigned int _num_int_args;
   unsigned int _num_fp_args;
+#ifdef __APPLE__
+  // Natural size (bytes) of the current int-class stack arg for Apple's packed
+  // C ABI (bool/byte=1, char/short=2, int=4); set by the do_* overrides.
+  unsigned _apple_stack_arg_bytes;
+#endif
+
+  // Store a value onto the outgoing native stack argument area.
+  // On macOS/AArch64 subword stack args are packed by their natural size
+  // (a jint takes 4 bytes) with natural alignment, matching Apple's C ABI.
+  // On standard AArch64/ELF every stack arg occupies a full word, unchanged.
+  template<typename T>
+  void pass_stack(T value) {
+#ifdef __APPLE__
+    _to = align_up(_to, sizeof(value));
+    *(T *)_to = value;
+    _to += sizeof(value);
+#else
+    *(intptr_t *)_to = (intptr_t)value;
+    _to += wordSize;
+#endif
+  }
 
   virtual void pass_int()
   {
@@ -292,9 +374,22 @@ class SlowSignatureHandler
       *_int_args++ = from_obj;
       _num_int_args++;
     } else {
-      *_to++ = from_obj;
+#ifdef __APPLE__
+      // Pack the subword stack arg at its natural size so it does not clobber
+      // the next tightly-packed argument (matches Apple's C ABI).
+      switch (_apple_stack_arg_bytes) {
+      case 1:  pass_stack<jbyte>((jbyte)from_obj);   break;
+      case 2:  pass_stack<jshort>((jshort)from_obj); break;
+      default: pass_stack<jint>(from_obj);           break;
+      }
+#else
+      pass_stack<jint>(from_obj);
+#endif
       _num_int_args++;
     }
+#ifdef __APPLE__
+    _apple_stack_arg_bytes = sizeof(jint); // reset; un-overridden do_int wants jint
+#endif
   }
 
   virtual void pass_long()
@@ -306,7 +401,7 @@ class SlowSignatureHandler
       *_int_args++ = from_obj;
       _num_int_args++;
     } else {
-      *_to++ = from_obj;
+      pass_stack<intptr_t>(from_obj);
       _num_int_args++;
     }
   }
@@ -320,7 +415,7 @@ class SlowSignatureHandler
       *_int_args++ = (*from_addr == 0) ? NULL : (intptr_t)from_addr;
       _num_int_args++;
     } else {
-      *_to++ = (*from_addr == 0) ? NULL : (intptr_t) from_addr;
+      pass_stack<intptr_t>((*from_addr == 0) ? NULL : (intptr_t) from_addr);
       _num_int_args++;
     }
   }
@@ -334,7 +429,7 @@ class SlowSignatureHandler
       *_fp_args++ = from_obj;
       _num_fp_args++;
     } else {
-      *_to++ = from_obj;
+      pass_stack<jint>(from_obj);
       _num_fp_args++;
     }
   }
@@ -349,7 +444,7 @@ class SlowSignatureHandler
       *_fp_identifiers |= (1 << _num_fp_args); // mark as double
       _num_fp_args++;
     } else {
-      *_to++ = from_obj;
+      pass_stack<intptr_t>(from_obj);
       _num_fp_args++;
     }
   }
@@ -359,7 +454,7 @@ class SlowSignatureHandler
     : NativeSignatureIterator(method)
   {
     _from = from;
-    _to   = to;
+    _to   = (char *)to;
 
     _int_args = to - (method->is_static() ? 16 : 17);
     _fp_args =  to - 8;
@@ -367,7 +462,20 @@ class SlowSignatureHandler
     *(int*) _fp_identifiers = 0;
     _num_int_args = (method->is_static() ? 1 : 0);
     _num_fp_args = 0;
+#ifdef __APPLE__
+    _apple_stack_arg_bytes = sizeof(jint);
+#endif
   }
+
+#ifdef __APPLE__
+  // See the matching overrides in SignatureHandlerGenerator: record the natural
+  // size of subword int-class args so pass_int() packs them per Apple's C ABI.
+  // Mirrors the (private) base NativeSignatureIterator::do_bool { pass_int(); ++; ++; }.
+  void do_bool()  { _apple_stack_arg_bytes = 1; pass_int(); _jni_offset++; _offset++; }
+  void do_byte()  { _apple_stack_arg_bytes = 1; pass_int(); _jni_offset++; _offset++; }
+  void do_char()  { _apple_stack_arg_bytes = 2; pass_int(); _jni_offset++; _offset++; }
+  void do_short() { _apple_stack_arg_bytes = 2; pass_int(); _jni_offset++; _offset++; }
+#endif
 
 };
 

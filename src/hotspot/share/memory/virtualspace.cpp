@@ -197,7 +197,8 @@ void ReservedSpace::initialize(size_t size, size_t alignment, bool large,
         base = NULL;
       }
     } else {
-      base = os::reserve_memory(size, NULL, alignment, _fd_for_heap);
+      base = MACOS_ONLY(os::reserve_memory(size, NULL, alignment, _fd_for_heap, _executable))
+             NOT_MACOS(os::reserve_memory(size, NULL, alignment, _fd_for_heap));
     }
 
     if (base == NULL) return;

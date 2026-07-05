@@ -28,15 +28,22 @@
 #include <math.h>
 #include <stdlib.h>
 #include <stdio.h>
-#import <JavaRuntimeSupport/JavaRuntimeSupport.h>
+#include <string.h>
+#include <ctype.h>
+#import <Foundation/Foundation.h>
 
 
 // returns 107 for Lion, 106 for SnowLeopard etc.
 int getOSXMajorVersion() {
-    char *ver = JRSCopyOSVersion();
-    if (ver == NULL) { 
-        return 0;
-    }
+    // JRSCopyOSVersion() was API_DEPRECATED_WITH_REPLACEMENT(..., macos(10.10,11.0))
+    // and is compiled out at our 11.0 deployment target. Read the version directly
+    // from NSProcessInfo and reproduce the "MAJOR.MINOR" string this file expects
+    // (e.g. "10.7" -> 107, "11.0" -> 110), then run the original parse loop.
+    NSOperatingSystemVersion osVersion = [[NSProcessInfo processInfo] operatingSystemVersion];
+    char verBuf[32];
+    snprintf(verBuf, sizeof(verBuf), "%ld.%ld",
+             (long)osVersion.majorVersion, (long)osVersion.minorVersion);
+    char *ver = verBuf;
 
     int len = strlen(ver);
     int v = 0;
@@ -51,8 +58,6 @@ int getOSXMajorVersion() {
         }
     }
 
-    free(ver);
-    
     return v;
 }
 

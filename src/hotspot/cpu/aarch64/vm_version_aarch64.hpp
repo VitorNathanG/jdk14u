@@ -47,6 +47,10 @@ protected:
   };
   static PsrInfo _psr_info;
   static void get_processor_features();
+#ifdef __APPLE__
+  // Reads CPU feature flags via sysctl on macOS/AArch64.
+  static void get_os_cpu_info();
+#endif
 
 public:
   // Initialization
@@ -72,6 +76,7 @@ public:
   // https://developer.arm.com/docs/ddi0487/latest
   enum Family {
     CPU_AMPERE    = 0xC0,
+    CPU_APPLE     = 'a',
     CPU_ARM       = 'A',
     CPU_BROADCOM  = 'B',
     CPU_CAVIUM    = 'C',

@@ -274,12 +274,16 @@ class Fingerprinter: public SignatureIterator {
 class NativeSignatureIterator: public SignatureIterator {
  private:
   methodHandle _method;
+ protected:
 // We need separate JNI and Java offset values because in 64 bit mode,
 // the argument offsets are not in sync with the Java stack.
 // For example a long takes up 1 "C" stack entry but 2 Java stack entries.
+// (offset fields are protected so ports that override do_bool/byte/char/short
+//  to pack subword native stack args -- e.g. macOS/AArch64 -- can advance them.)
   int          _offset;                // The java stack offset
   int          _prepended;             // number of prepended JNI parameters (1 JNIEnv, plus 1 mirror if static)
   int          _jni_offset;            // the current parameter offset, starting with 0
+ private:
 
   void do_bool  ()                     { pass_int();    _jni_offset++; _offset++;       }
   void do_char  ()                     { pass_int();    _jni_offset++; _offset++;       }

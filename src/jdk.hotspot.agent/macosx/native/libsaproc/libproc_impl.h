@@ -41,6 +41,16 @@
 #define register_t uint64_t
 #endif
 
+#if defined(__aarch64__)
+/*** register set for arm64 (mirrors AARCH64ThreadContext) */
+typedef struct reg {
+  uint64_t        x[29];         // general purpose registers x0-x28
+  uint64_t        fp;            // x29, frame pointer
+  uint64_t        lr;            // x30, link register
+  uint64_t        sp;            // x31, stack pointer
+  uint64_t        pc;            // program counter
+} reg;
+#else
 /*** registers copied from bsd/amd64 */
 typedef struct reg {
   register_t      r_r15;
@@ -70,6 +80,7 @@ typedef struct reg {
   register_t      r_rsp;
   register_t      r_ss;          // not used
 } reg;
+#endif
 
 // convenient defs
 typedef struct mach_header_64 mach_header_64;
