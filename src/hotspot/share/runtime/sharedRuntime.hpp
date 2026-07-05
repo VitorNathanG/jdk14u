@@ -639,6 +639,11 @@ class AdapterHandlerEntry : public BasicHashtableEntry<mtCode> {
   address _c2i_unverified_entry;
   address _c2i_no_clinit_check_entry;
 
+  // On platforms that cannot map the archived 'mc' code region executable
+  // (macOS/AArch64), the per-adapter CDS c2i trampoline is (re)generated into
+  // CodeCache (MAP_JIT) memory at runtime and cached here. NULL otherwise.
+  address _cds_c2i_trampoline;
+
 #ifdef ASSERT
   // Captures code and signature used to generate this adapter when
   // verifying adapter equivalence.
@@ -652,6 +657,7 @@ class AdapterHandlerEntry : public BasicHashtableEntry<mtCode> {
     _c2i_entry = c2i_entry;
     _c2i_unverified_entry = c2i_unverified_entry;
     _c2i_no_clinit_check_entry = c2i_no_clinit_check_entry;
+    _cds_c2i_trampoline = NULL;
 #ifdef ASSERT
     _saved_code = NULL;
     _saved_code_length = 0;
@@ -668,6 +674,8 @@ class AdapterHandlerEntry : public BasicHashtableEntry<mtCode> {
   address get_c2i_entry()                  const { return _c2i_entry; }
   address get_c2i_unverified_entry()       const { return _c2i_unverified_entry; }
   address get_c2i_no_clinit_check_entry()  const { return _c2i_no_clinit_check_entry; }
+  address get_cds_c2i_trampoline()         const { return _cds_c2i_trampoline; }
+  void    set_cds_c2i_trampoline(address t)      { _cds_c2i_trampoline = t; }
 
   address base_address();
   void relocate(address new_base);
@@ -720,6 +728,13 @@ class AdapterHandlerLibrary: public AllStatic {
                                         address c2i_no_clinit_check_entry = NULL);
   static void create_native_wrapper(const methodHandle& method);
   static AdapterHandlerEntry* get_adapter(const methodHandle& method);
+
+  // macOS/AArch64 (MetaspaceShared::use_code_cache_trampolines()): return the
+  // per-adapter c2i trampoline homed in executable CodeCache memory, generating
+  // and caching it on the entry on first use. The archived c2i trampoline lives
+  // in the mc region, which is mapped non-executable on this platform. Acquires
+  // AdapterHandlerLibrary_lock internally, so the caller must NOT hold it.
+  static address cds_c2i_trampoline(AdapterHandlerEntry* entry) NOT_CDS_RETURN_(NULL);
 
   static void print_handler(const CodeBlob* b) { print_handler_on(tty, b); }
   static void print_handler_on(outputStream* st, const CodeBlob* b);

@@ -2624,25 +2624,58 @@ AdapterHandlerEntry* AdapterHandlerLibrary::get_adapter(const methodHandle& meth
   AdapterHandlerEntry* entry = get_adapter0(method);
   if (entry != NULL && method->is_shared()) {
     // See comments around Method::link_method()
-    MutexLocker mu(AdapterHandlerLibrary_lock);
-    if (method->adapter() == NULL) {
-      method->update_adapter_trampoline(entry);
-    }
-    address trampoline = method->from_compiled_entry();
-    if (*(int*)trampoline == 0) {
-      CodeBuffer buffer(trampoline, (int)SharedRuntime::trampoline_size());
-      MacroAssembler _masm(&buffer);
-      SharedRuntime::generate_trampoline(&_masm, entry->get_c2i_entry());
-      assert(*(int*)trampoline != 0, "Instruction(s) for trampoline must not be encoded as zeros.");
-      _masm.flush();
+    if (MetaspaceShared::use_code_cache_trampolines()) {
+      // macOS/AArch64: the archived c2i trampoline lives in the mc region, which
+      // is mapped non-executable. Home the trampoline in executable CodeCache
+      // memory instead (shared per adapter), and point the Method at it. Note
+      // cds_c2i_trampoline() acquires AdapterHandlerLibrary_lock itself, so it
+      // must be called without the lock held.
+      address trampoline = cds_c2i_trampoline(entry);
+      method->set_from_compiled_entry(trampoline);
+      MutexLocker mu(AdapterHandlerLibrary_lock);
+      if (method->adapter() == NULL) {
+        method->update_adapter_trampoline(entry);
+      }
+    } else {
+      MutexLocker mu(AdapterHandlerLibrary_lock);
+      if (method->adapter() == NULL) {
+        method->update_adapter_trampoline(entry);
+      }
+      address trampoline = method->from_compiled_entry();
+      if (*(int*)trampoline == 0) {
+        CodeBuffer buffer(trampoline, (int)SharedRuntime::trampoline_size());
+        MacroAssembler _masm(&buffer);
+        SharedRuntime::generate_trampoline(&_masm, entry->get_c2i_entry());
+        assert(*(int*)trampoline != 0, "Instruction(s) for trampoline must not be encoded as zeros.");
+        _masm.flush();
 
-      if (PrintInterpreter) {
-        Disassembler::decode(buffer.insts_begin(), buffer.insts_end());
+        if (PrintInterpreter) {
+          Disassembler::decode(buffer.insts_begin(), buffer.insts_end());
+        }
       }
     }
   }
 
   return entry;
+}
+
+address AdapterHandlerLibrary::cds_c2i_trampoline(AdapterHandlerEntry* entry) {
+  assert(MetaspaceShared::use_code_cache_trampolines(), "only on platforms that home trampolines in the CodeCache");
+  MutexLocker mu(AdapterHandlerLibrary_lock);
+  address trampoline = entry->get_cds_c2i_trampoline();
+  if (trampoline == NULL) {
+    trampoline = MetaspaceShared::alloc_runtime_trampoline(SharedRuntime::trampoline_size());
+    MACOS_AARCH64_ONLY(ThreadWXEnable wx(WXWrite, Thread::current());)
+    CodeBuffer buffer(trampoline, (int)SharedRuntime::trampoline_size());
+    MacroAssembler _masm(&buffer);
+    SharedRuntime::generate_trampoline(&_masm, entry->get_c2i_entry());
+    _masm.flush();
+    if (PrintInterpreter) {
+      Disassembler::decode(buffer.insts_begin(), buffer.insts_end());
+    }
+    entry->set_cds_c2i_trampoline(trampoline);
+  }
+  return trampoline;
 }
 
 AdapterHandlerEntry* AdapterHandlerLibrary::get_adapter0(const methodHandle& method) {

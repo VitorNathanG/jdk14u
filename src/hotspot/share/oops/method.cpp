@@ -1166,13 +1166,36 @@ void Method::link_method(const methodHandle& h_method, TRAPS) {
   // leftover methods that weren't linked.
   if (is_shared()) {
     address entry = Interpreter::entry_for_cds_method(h_method);
-    assert(entry != NULL && entry == _i2i_entry,
-           "should be correctly set during dump time");
-    if (adapter() != NULL) {
-      return;
+    if (MetaspaceShared::use_code_cache_trampolines()) {
+      // macOS/AArch64: the archived i2i/adapter trampolines live in the mc
+      // region, which is mapped non-executable; the runtime homes them in the
+      // CodeCache instead. Re-point this shared Method's interpreter entries at
+      // the CodeCache i2i trampoline that update_cds_entry_table() regenerated
+      // for its kind. _from_compiled_entry is (re)pointed at a CodeCache c2i
+      // trampoline by make_adapters()->get_adapter() below (or, on reentry, was
+      // already repointed there when the adapter was first created, before
+      // adapter() became non-NULL), so it is not read/written here -- avoiding
+      // any lock-free read of the adapter's trampoline slot.
+      assert(entry != NULL, "interpreter entry must be non-null");
+      _i2i_entry = entry;
+      _from_interpreted_entry = entry;
+      if (adapter() != NULL) {
+        // The archived adapter is non-NULL, so we would otherwise return here
+        // without running make_adapters()->get_adapter(). But _from_compiled_entry
+        // still points at the c2i trampoline in the non-exec mc region, so
+        // re-point it at an executable CodeCache trampoline for this adapter.
+        _from_compiled_entry = AdapterHandlerLibrary::cds_c2i_trampoline(adapter());
+        return;
+      }
+    } else {
+      assert(entry != NULL && entry == _i2i_entry,
+             "should be correctly set during dump time");
+      if (adapter() != NULL) {
+        return;
+      }
+      assert(entry == _from_interpreted_entry,
+             "should be correctly set during dump time");
     }
-    assert(entry == _from_interpreted_entry,
-           "should be correctly set during dump time");
   } else if (_i2i_entry != NULL) {
     return;
   }

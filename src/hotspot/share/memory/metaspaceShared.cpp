@@ -35,6 +35,7 @@
 #include "classfile/stringTable.hpp"
 #include "classfile/systemDictionary.hpp"
 #include "classfile/systemDictionaryShared.hpp"
+#include "code/codeBlob.hpp"
 #include "code/codeCache.hpp"
 #include "gc/shared/softRefPolicy.hpp"
 #include "interpreter/bytecodeStream.hpp"
@@ -216,6 +217,43 @@ void MetaspaceShared::pack_dump_space(DumpRegion* current, DumpRegion* next,
 
 char* MetaspaceShared::misc_code_space_alloc(size_t num_bytes) {
   return _mc_region.allocate(num_bytes);
+}
+
+bool MetaspaceShared::use_code_cache_trampolines() {
+#if defined(__APPLE__) && defined(AARCH64)
+  // Only relevant at runtime, when we actually map the archive. During
+  // -Xshare:dump UseSharedSpaces is false, so the on-disk archive format is
+  // unchanged (mc is still written allow_exec=true).
+  return UseSharedSpaces;
+#else
+  return false;
+#endif
+}
+
+// Runtime home for CDS interpreter/adapter trampolines on platforms that cannot
+// map the archived 'mc' code region executable (macOS/AArch64). The trampolines
+// are carved from CodeCache BufferBlobs, i.e. anonymous MAP_JIT memory managed
+// with per-thread W^X, so no file-backed executable mapping is ever created.
+// Callers are serialized (single-threaded VM init for the i2i buffer;
+// AdapterHandlerLibrary_lock for c2i slots), so no extra locking is needed here.
+static address _rt_tramp_base = NULL;
+static size_t  _rt_tramp_top  = 0;
+static size_t  _rt_tramp_size = 0;
+
+address MetaspaceShared::alloc_runtime_trampoline(size_t bytes) {
+  assert(use_code_cache_trampolines(), "only used when trampolines are homed in the CodeCache");
+  bytes = align_up(bytes, (size_t)BytesPerWord);
+  if (_rt_tramp_base == NULL || _rt_tramp_top + bytes > _rt_tramp_size) {
+    size_t chunk = MAX2(bytes, (size_t)os::vm_page_size());
+    BufferBlob* blob = BufferBlob::create("CDS trampolines", (int)chunk);
+    guarantee(blob != NULL, "CodeCache exhausted allocating CDS trampolines");
+    _rt_tramp_base = blob->content_begin();
+    _rt_tramp_size = blob->content_size();
+    _rt_tramp_top  = 0;
+  }
+  address p = _rt_tramp_base + _rt_tramp_top;
+  _rt_tramp_top += bytes;
+  return p;
 }
 
 char* MetaspaceShared::read_only_space_alloc(size_t num_bytes) {
@@ -2366,8 +2404,16 @@ void MetaspaceShared::unmap_archive(FileMapInfo* mapinfo) {
 
 void MetaspaceShared::initialize_shared_spaces() {
   FileMapInfo *static_mapinfo = FileMapInfo::current_info();
-  _i2i_entry_code_buffers = static_mapinfo->i2i_entry_code_buffers();
   _i2i_entry_code_buffers_size = static_mapinfo->i2i_entry_code_buffers_size();
+  if (use_code_cache_trampolines()) {
+    // The mapped 'mc' region is non-executable on this platform. Home the i2i
+    // method-entry trampolines in executable CodeCache memory; they are
+    // (re)generated there by AbstractInterpreter::update_cds_entry_table()
+    // during interpreter_init(), which runs after initialize_shared_spaces().
+    _i2i_entry_code_buffers = alloc_runtime_trampoline(_i2i_entry_code_buffers_size);
+  } else {
+    _i2i_entry_code_buffers = static_mapinfo->i2i_entry_code_buffers();
+  }
   char* buffer = static_mapinfo->misc_data_patching_start();
   clone_cpp_vtables((intptr_t*)buffer);
 
